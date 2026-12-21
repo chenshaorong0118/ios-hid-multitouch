@@ -1,7 +1,6 @@
 // Copyright (C) 2026 chenshaorong0118
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Part of the iHIDCore family — Open-source HID capabilities for Apple devices.
-// Commercial licensing available separately — see README.md and LICENSE.
 //
 // Standalone ESP32-S3 BLE HID 12-Finger Multi-Touch Digitizer (Full-Precision 16-bit X/Y)
 // Real-device verified up to 12 simultaneous contacts (9/10/11/12-finger benchmarks +
