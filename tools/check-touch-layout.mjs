@@ -52,7 +52,7 @@ function parseHidItems(bytes) {
 
 function checkCompressed12Sketch() {
   const sketchPath = join(repoRoot, 'firmware', 'ios_ble_hid_multitouch_12', 'ios_ble_hid_multitouch_12.ino')
-  const src = readFileSync(sketchPath, 'utf8')
+  const src = readFileSync(sketchPath, 'utf8').replace(/\r/g, '')
   const macroMatch = src.match(/#define\s+HID_TOUCH_FINGER_SLOT_12_DESC\s+([\s\S]*?)\n\n/)
   const mapMatch = src.match(/static uint8_t multitouch12ReportMap\[\]\s*=\s*\{([\s\S]*?)\};/)
   assert.ok(macroMatch, 'Expected HID_TOUCH_FINGER_SLOT_12_DESC macro')
@@ -131,3 +131,31 @@ shifted.writeUIntLE(0x060504030201, 44, 6)
 assert.equal(shifted[44], 1)
 assert.notEqual(shifted.readBigUInt64LE(45), tag)
 console.log('Synthetic CoreDevice check OK (a write at 44 changes the fifth marker from 5 to 1)')
+
+function checkUsbSketch() {
+  const src = readFileSync(join(repoRoot, 'firmware', 'ios_usb_hid_multitouch', 'touch.h'), 'utf8')
+    .replace(/\r/g, '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+  const slot = src.match(/#define HID_TOUCH_FINGER_SLOT_DESC ([\s\S]*?)\n\n/)[1].replace(/\\\n/g, '')
+  const map = src.match(/touchMap\[\] = \{([\s\S]*?)\};/)[1]
+    .replaceAll('HID_TOUCH_FINGER_SLOT_DESC', slot).replaceAll('MAX_CONTACTS', '5')
+  const bytes = Buffer.from(map.split(',').map(s => s.trim()).filter(Boolean).map(s => {
+    assert.match(s, /^0x[\da-f]{2}$|^5$/i)
+    return Number(s)
+  }))
+  const { id, totalBits, fields } = parseHidItems(bytes)
+  assert.equal(id, 1)
+  assert.equal(totalBits, 31 * 8)
+  for (let i = 0; i < 5; i++) {
+    const slot = fields.slice(i * 5, i * 5 + 5)
+    assert.deepEqual(slot.map(f => [f.bit - 48 * i, f.size, f.page, f.usages[0]]), [
+      [0, 1, 13, 0x42], [1, 7, 13, undefined], [8, 8, 13, 0x51],
+      [16, 16, 1, 0x30], [32, 16, 1, 0x31]
+    ])
+    assert.equal(slot[3].max, 10000)
+    assert.equal(slot[4].max, 10000)
+  }
+  const count = fields.at(-1)
+  assert.deepEqual([count.page, count.usages[0], count.bit, count.max], [13, 0x54, 240, 5])
+  console.log('5-finger USB descriptor OK (32 bytes including ID 1)')
+}
+checkUsbSketch()

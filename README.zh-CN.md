@@ -1,4 +1,6 @@
-# ios-ble-hid-multitouch
+# ios-hid-multitouch — 蓝牙与 USB 有线触控
+
+**BLE** · iPhone 实测 5 指、iPad 实测 12 指。**[USB 有线触控](#usb-有线触控实验版esp32-s3)** · 实验固件支持 5 个触点，待真机验证。
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
@@ -45,13 +47,13 @@ https://github.com/user-attachments/assets/e034ce63-8705-4356-81f0-5c525b7399fe
   - **12 指压缩满精度版（[`firmware/ios_ble_hid_multitouch_12`](firmware/ios_ble_hid_multitouch_12/ios_ble_hid_multitouch_12.ino)）**：利用 HID Global Item 外层复用 + `Push (0xA4)` / `Pop (0xB4)` + `X/Y` 合并 `Report Count (2)`，将每槽描述符从 **57 B 压至 40 B**，在 **511 B ≤ 512 B** BLE GATT Report Map 限制内塞入 **12 根 16 位满精度手指**（单帧 73 字节，经 BLE MTU 517 发送）。
   - **点击 & 激活输入框**：在目标坐标 `(x, y)` 发 `Tip=1` → 保持 ~45 ms → 在同一 `(x, y)` 发 `Tip=0` → 发 `ContactCount=0`。
   - **多指手势与并发按压**：在同一帧报告里同时填入 2–12 个 `ContactID` 即可。
-- **聚焦后的文字输入**：本仓库专注**触控与聚焦（`0x0D`）**；点击激活输入框后，如需输入任意中英文与 Emoji，配合同家族兄弟库 **[`ios-ble-hid-unicode`](https://github.com/chenshaorong0118/ios-ble-hid-unicode)**（`Usage Page 0x10`）或标准 HID 键盘（`0x07`）即可完成全链路。
+- **聚焦后的文字输入**：本仓库专注**触控与聚焦（`0x0D`）**；点击激活输入框后，如需输入任意中英文与 Emoji，配合同家族兄弟库 **[`ios-hid-unicode`](https://github.com/chenshaorong0118/ios-hid-unicode)**（`Usage Page 0x10`）或标准 HID 键盘（`0x07`）即可完成全链路。
 
 ```mermaid
 flowchart LR
     A["ESP32-S3<br/>BLE HID 触控屏 (0x0D)<br/>31 B (5指) / 73 B (12指压缩)"] -->|"Tip=1 / (x,y) / ContactID"| B["iOS / iPadOS HID 管线<br/>(由 Zoom=1× 打开路由门阀)"]
     B -->|"原生 UITouch<br/>(无光标、无放大)"| C["前台 App<br/>(点击 / 滑动 / 5~12指并发)"]
-    D["可选：HID Unicode (0x10)<br/>ios-ble-hid-unicode"] -.->|"直接输入 UTF-16LE 文字"| C
+    D["可选：HID Unicode (0x10)<br/>ios-hid-unicode"] -.->|"直接输入 UTF-16LE 文字"| C
 ```
 
 ---
@@ -107,11 +109,40 @@ flowchart LR
 4. **iPadOS 避开「恰好 3 指」瞬态**：Zoom 1× 下 1/2/4..12 指均直达 App，唯独恰好 3 指会撞上 Zoom 手势；三点并发时在空白区补第 4 点即可完美规避。
 5. **横屏 / iPadOS 必须做物理竖屏逆变换**：直接切换 `orient 0..3` 即可零校准适配所有屏幕方向。
 6. **iOS 蓝牙 GATT Report Map 缓存**：开发阶段修改 HID 描述符后，必须更改随机 BLE 地址或在蓝牙设置里**忽略此设备后重新配对**，否则 iOS 会沿用旧缓存。
-7. **`Tip Pressure (0x30)` 兼容性与 `ios-ble-hid-unicode` 合体**：复用 7 位填充位上报压力值会被 iPadOS 正常接收（但 GarageBand 等 App 忽略 HID 压力）；5–9 指均可与 Consumer / Keyboard / `0x10` Unicode 共存于单份 ≤512 B 描述符内。
+7. **`Tip Pressure (0x30)` 兼容性与 `ios-hid-unicode` 合体**：复用 7 位填充位上报压力值会被 iPadOS 正常接收（但 GarageBand 等 App 忽略 HID 压力）；5–9 指均可与 Consumer / Keyboard / `0x10` Unicode 共存于单份 ≤512 B 描述符内。
 
 ---
 
+## USB 有线触控（实验版，ESP32-S3）
+
+[USB 固件](firmware/ios_usb_hid_multitouch/ios_usb_hid_multitouch.ino) · [报告描述符与手势实现](firmware/ios_usb_hid_multitouch/touch.h)
+
+开发板的原生 USB-OTG 口接作为 USB 主机的 iPhone 或 iPad，使用数据线，必要时加主机转接器。电脑通过独立 **UART0** 发送指令，波特率 115200，8N1。可用板载 USB 转串口芯片，或接 3.3 V 电平串口模块（TX/RX 交叉、共地，不接模块 VCC）。通用 ESP32-S3 的 UART0 TX/RX 通常为 GPIO43/44。单 USB 口的板子需要另接串口。双口板先看原理图，避免两路电源互相倒灌。
+
+```sh
+arduino-cli compile -b esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=default,FlashSize=4M,PSRAM=disabled,PartitionScheme=huge_app firmware/ios_usb_hid_multitouch
+```
+
+使用 Arduino ESP32 3.3.12，选 USB-OTG（TinyUSB），关闭 CDC On Boot。先用电脑刷写再接手机。无需蓝牙配对，上电不会自动执行手势。建议开启辅助功能中的缩放并保持 1×，在测试画布中逐条发送以下指令。先用 `s` 确认 `usb=1 busy=0`，每个手势等待 `OK released` 再发下一条。发送成功只表示 USB 传输完成，仍需观察手机反应。
+
+```text
+s
+orient 0
+tap 5000 5000 45
+multi 2000 5000 3500 5000 5000 5000 6500 5000 8000 5000
+swipe 2000 5000 8000 5000 260
+pinch 5000 5000 900 2800 360
+rotate 5000 5000 2000 0 90 420
+lift
+```
+
+坐标为 0–10000 的整数，方向 0/1/2/3 与 BLE 版一致。`multi` 接受 1–5 对坐标。点按、滑动、捏合和旋转可在末尾指定时长（16–3000 毫秒），角度用整数度数。`lift` 可中断手势。按下报告发送失败时终止动作并尝试抬手。USB 使用报告 ID 1 加 31 字节载荷，不包含 BLE 版的 12 指报告和 Consumer Home。**尚未在苹果设备上验证 USB 枚举与触控效果。**
+
+在仓库根目录用 C++17 编译器离线测试：`c++ -std=c++17 tools/test-usb.cpp -o test-usb && ./test-usb`。
+
 ## 快速复现（ESP32-S3）
+
+以下步骤仅适用于 BLE 固件。
 
 ### 环境要求
 - ESP32-S3 开发板（实测：ESP32-S3-PICO-1 / 嘉立创 ESP32-S3 开发板）
@@ -167,14 +198,14 @@ arduino-cli upload  -b "$FQBN" -p <PORT> firmware/ios_ble_hid_multitouch_12
 
 | 仓库 | 核心能力 | HID Usage Page / 传输 | 状态 |
 | :--- | :--- | :--- | :--- |
-| **[ios-ble-hid-multitouch](https://github.com/chenshaorong0118/ios-ble-hid-multitouch)** | 5–12 指绝对多点触控与 4 方向映射 | `0x0D` Digitizer + `0x0C` Consumer（BLE / 兼容 USB） | 已发布 |
-| **[ios-ble-hid-unicode](https://github.com/chenshaorong0118/ios-ble-hid-unicode)** | 免切换输入法直打中英文与 Emoji（~184 字/秒） | `0x10` Unicode（BLE / 兼容 USB） | 已发布 |
-| **[ios-ble-hid-bci](https://github.com/chenshaorong0118/ios-ble-hid-bci)** | Apple 脑机接口双向 UI 扫描反馈与索引点击 | `0x60` BCI（BLE / 兼容 USB） | 已发布 |
+| **[ios-hid-multitouch](https://github.com/chenshaorong0118/ios-hid-multitouch)** | 绝对多点触控与四方向映射 | BLE（5/12 指）· USB HID（实验版 5 指） | 已发布 |
+| **[ios-hid-unicode](https://github.com/chenshaorong0118/ios-hid-unicode)** | 免切换输入法直打中英文与 Emoji（~184 字/秒） | `0x10` Unicode（BLE / 兼容 USB） | 已发布 |
+| **[ios-hid-bci](https://github.com/chenshaorong0118/ios-hid-bci)** | Apple 脑机接口双向 UI 扫描反馈与索引点击 | `0x60` BCI（BLE / 兼容 USB） | 已发布 |
 | **[ios-ble-ancs](https://github.com/chenshaorong0118/ios-ble-ancs)** | ANCS 实时通知/验证码/来电读取 + `0x10` 同芯片共存 | BLE ANCS + `0x10` Unicode | 已发布 |
 | `ios-ble-hid-braille` | VoiceOver 盲文点显器反向读取屏幕状态 *(调研中)* | `0x41` Braille | 规划中 |
-| **[ios-ble-hid-telephony](https://github.com/chenshaorong0118/ios-ble-hid-telephony)** | 来电接听/挂断/静音与系统媒体控制矩阵 | `0x0B` Telephony + `0x0C` Consumer（BLE / 兼容 USB） | 已发布 |
+| **[ios-hid-telephony](https://github.com/chenshaorong0118/ios-hid-telephony)** | 来电接听/挂断/静音与系统媒体控制矩阵 | `0x0B` Telephony + `0x0C` Consumer（BLE / 兼容 USB） | 已发布 |
 
-*(说明：本仓库默认使用 **BLE HID** 无线传输，以释放 ESP32-S3 的 USB-C 口用于串口控制；但 USB-IF 标准 HID 触控屏描述符与传输层解耦，同样适用于 USB HID。)*
+BLE 版通过 USB CDC 接收命令。有线版通过 UART0 接收命令，原生 USB 口用于 HID 触控。
 
 ---
 

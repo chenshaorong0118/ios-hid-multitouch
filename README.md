@@ -1,4 +1,6 @@
-# ios-ble-hid-multitouch
+# ios-hid-multitouch — BLE and USB HID
+
+**BLE** · 5 contacts tested on iPhone and 12 on iPad. **[Wired USB HID](#wired-usb-hid-experimental-esp32-s3)** · experimental 5-contact firmware, hardware validation pending.
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
@@ -45,13 +47,13 @@ A common misconception is that this project uses the Zoom lens/magnifier UI to m
   - **12-contact compressed full-precision sketch ([`firmware/ios_ble_hid_multitouch_12`](firmware/ios_ble_hid_multitouch_12/ios_ble_hid_multitouch_12.ino))**: Reuses outer HID Global Items via `Push (0xA4)` / `Pop (0xB4)` and merges `X/Y` into a single `Report Count (2)` `Input` item, cutting each slot from **57 B to 40 B** and fitting **12 full-precision 16-bit contacts into a 511 B ≤ 512 B BLE GATT Report Map** (73-byte report over BLE MTU 517).
   - **Tap & focus a text field**: Send `Tip=1` at `(x, y)` → hold ~45 ms → send `Tip=0` at the same `(x, y)` → send `ContactCount=0`.
   - **Multi-touch (`pinch`, `rotate`, 5–12 finger chords)**: Populate 2–12 contact slots in the same frame.
-- **Typing into the focused field**: This repo handles **touch & focus (`0x0D`)**; to inject arbitrary text/Chinese/Emoji once focused, pair it with sibling repo **[`ios-ble-hid-unicode`](https://github.com/chenshaorong0118/ios-ble-hid-unicode)** (`Usage Page 0x10`) or a standard HID keyboard (`0x07`).
+- **Typing into the focused field**: This repo handles **touch & focus (`0x0D`)**; to inject arbitrary text/Chinese/Emoji once focused, pair it with sibling repo **[`ios-hid-unicode`](https://github.com/chenshaorong0118/ios-hid-unicode)** (`Usage Page 0x10`) or a standard HID keyboard (`0x07`).
 
 ```mermaid
 flowchart LR
     A["ESP32-S3<br/>BLE HID Digitizer (0x0D)<br/>31 B (5-finger) / 73 B (12-finger)"] -->|"Tip=1 / (x,y) / ContactID"| B["iOS / iPadOS HID Pipeline<br/>(Unlocked by Zoom = ON at 1×)"]
     B -->|"Native UITouch<br/>(no cursor, no zoom-in)"| C["Foreground App<br/>(Tap / Swipe / 5–12 Finger Chords)"]
-    D["Optional: HID Unicode (0x10)<br/>ios-ble-hid-unicode"] -.->|"Direct UTF-16LE Text"| C
+    D["Optional: HID Unicode (0x10)<br/>ios-hid-unicode"] -.->|"Direct UTF-16LE Text"| C
 ```
 
 ---
@@ -107,11 +109,40 @@ Tested in landscape (`1133×744` logical, `744×1133` physical panel, Accessibil
 4. **Avoid exact 3-finger frames on iPadOS**: Under Zoom 1×, 1/2/4..12 fingers pass directly to apps while exact 3-finger frames trigger Zoom; inject a 4th dummy contact in a blank area when 3 points are required.
 5. **Portrait physical axis mapping on iPadOS/landscape apps**: Always transform logical screen coordinates into the physical portrait panel frame (`orient 0..3`).
 6. **GATT Report Map caching on iOS**: iOS caches a bonded device's BLE HID Report Map. When changing descriptors, use a distinct random static BLE address or **Forget Device + re-pair** in Settings › Bluetooth.
-7. **`Tip Pressure (0x30)` & `ios-ble-hid-unicode` coexistence**: Packing 7-bit pressure into the former padding bits is accepted cleanly by iPadOS (though GarageBand ignores HID pressure); 5–9 finger compressed layouts still leave room for Consumer + Keyboard + `0x10` Unicode inside 512 B.
+7. **`Tip Pressure (0x30)` & `ios-hid-unicode` coexistence**: Packing 7-bit pressure into the former padding bits is accepted cleanly by iPadOS (though GarageBand ignores HID pressure); 5–9 finger compressed layouts still leave room for Consumer + Keyboard + `0x10` Unicode inside 512 B.
 
 ---
 
+## Wired USB HID (experimental, ESP32-S3)
+
+[USB sketch](firmware/ios_usb_hid_multitouch/ios_usb_hid_multitouch.ino) · [Report and gesture engine](firmware/ios_usb_hid_multitouch/touch.h)
+
+Use the board's native USB-OTG port for the iPhone or iPad in USB host mode. Use a data cable and a host adapter if needed. Send commands from a computer through **UART0** at 115200 8N1, via an onboard USB-UART bridge or a 3.3 V UART adapter (cross TX/RX and connect ground, leave adapter VCC disconnected). Check the board schematic before using two ports. Avoid tying two power supplies together. On the generic ESP32-S3, UART0 TX/RX normally use GPIO43/44. A board with only one USB connector needs separate UART access.
+
+```sh
+arduino-cli compile -b esp32:esp32:esp32s3:USBMode=default,CDCOnBoot=default,FlashSize=4M,PSRAM=disabled,PartitionScheme=huge_app firmware/ios_usb_hid_multitouch
+```
+
+Use Arduino ESP32 3.3.12 with USB-OTG (TinyUSB), CDC On Boot disabled. Flash the board from the computer before attaching the phone. No BLE pairing or automatic gestures. For a device test enable Accessibility → Zoom at 1×, start on a test canvas and send one line at a time. Check `s` for `usb=1 busy=0`. Wait for `OK released` between gestures. A successful transfer only confirms transport, not iOS recognition.
+
+```text
+s
+orient 0
+tap 5000 5000 45
+multi 2000 5000 3500 5000 5000 5000 6500 5000 8000 5000
+swipe 2000 5000 8000 5000 260
+pinch 5000 5000 900 2800 360
+rotate 5000 5000 2000 0 90 420
+lift
+```
+
+Coordinates are integers in 0–10000. Orientations 0/1/2/3 match the BLE sketch. `multi` takes 1–5 x/y pairs. Optional final durations for tap, swipe, pinch and rotate are 16–3000 ms. Angles are integer degrees. Send `lift` to interrupt. A failed press aborts the gesture and schedules release. USB sends Report ID 1 plus 31 bytes. The 12-contact BLE report and Consumer Home are not part of this USB sketch. **USB enumeration and touch behavior on Apple hardware remain unverified.**
+
+Offline check with a C++17 compiler from the repository root: `c++ -std=c++17 tools/test-usb.cpp -o test-usb && ./test-usb`.
+
 ## Quick Start (ESP32-S3)
+
+The following instructions apply to BLE firmware only.
 
 ### Requirements
 - ESP32-S3 board (tested on ESP32-S3-PICO-1 & ESP32-S3 dev boards)
@@ -167,14 +198,14 @@ arduino-cli upload  -b "$FQBN" -p <PORT> firmware/ios_ble_hid_multitouch_12
 
 | Repository | Capability | HID Usage Page / Transport | Status |
 | :--- | :--- | :--- | :--- |
-| **[ios-ble-hid-multitouch](https://github.com/chenshaorong0118/ios-ble-hid-multitouch)** | 5–12 finger absolute multi-touch & 4-orientation mapping | `0x0D` Digitizer + `0x0C` Consumer (BLE / USB-compatible) | Available |
-| **[ios-ble-hid-unicode](https://github.com/chenshaorong0118/ios-ble-hid-unicode)** | Direct UTF-16LE Unicode & Emoji input (~184 chars/s) | `0x10` Unicode (BLE / USB-compatible) | Available |
-| **[ios-ble-hid-bci](https://github.com/chenshaorong0118/ios-ble-hid-bci)** | Bidirectional Apple BCI UI scan feedback & index selection | `0x60` BCI (BLE / USB-compatible) | Available |
+| **[ios-hid-multitouch](https://github.com/chenshaorong0118/ios-hid-multitouch)** | Absolute multi-touch, four orientations | BLE (5/12 contacts) · USB HID (5 contacts, experimental) | Available |
+| **[ios-hid-unicode](https://github.com/chenshaorong0118/ios-hid-unicode)** | Direct UTF-16LE Unicode & Emoji input (~184 chars/s) | `0x10` Unicode (BLE / USB-compatible) | Available |
+| **[ios-hid-bci](https://github.com/chenshaorong0118/ios-hid-bci)** | Bidirectional Apple BCI UI scan feedback & index selection | `0x60` BCI (BLE / USB-compatible) | Available |
 | **[ios-ble-ancs](https://github.com/chenshaorong0118/ios-ble-ancs)** | ANCS notification/OTP/call client + HID `0x10` coexistence | BLE ANCS + `0x10` Unicode | Available |
 | `ios-ble-hid-braille` | VoiceOver Braille display feedback *(research)* | `0x41` Braille | Planned |
-| **[ios-ble-hid-telephony](https://github.com/chenshaorong0118/ios-ble-hid-telephony)** | Telephony & Consumer system control matrix | `0x0B` Telephony + `0x0C` Consumer (BLE / USB-compatible) | Available |
+| **[ios-hid-telephony](https://github.com/chenshaorong0118/ios-hid-telephony)** | Telephony & Consumer system control matrix | `0x0B` Telephony + `0x0C` Consumer (BLE / USB-compatible) | Available |
 
-*(Although these sketches use **BLE HID** as the default wireless transport so the USB-C port stays free for serial control, the USB-IF HID Digitizer descriptor itself is transport-agnostic and works over USB HID as well.)*
+BLE builds take commands over USB CDC. The wired build takes commands over UART0 and uses the native USB port for HID touch.
 
 ---
 
