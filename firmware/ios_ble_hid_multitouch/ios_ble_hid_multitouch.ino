@@ -179,11 +179,10 @@ static bool sendRawContacts(const Contact *list, int count) {
   return bleNotify(inTouch, report, sizeof(report));
 }
 
-static void sendTouchFrame(const Contact *list, int count) {
+static bool sendTouchFrame(const Contact *list, int count) {
   if (!list || count <= 0) {
     activeDownCount = 0;
-    sendRawContacts(nullptr, 0);
-    return;
+    return sendRawContacts(nullptr, 0);
   }
   if (count > MAX_CONTACTS) count = MAX_CONTACTS;
   int down = 0;
@@ -191,58 +190,67 @@ static void sendTouchFrame(const Contact *list, int count) {
     if (list[i].tip) activeDown[down++] = list[i];
   }
   activeDownCount = down;
-  sendRawContacts(list, count);
+  return sendRawContacts(list, count);
 }
 
 // Clean lift semantics: ALWAYS send Tip=0 at each active finger's LAST (x, y)
 // before sending an empty Contact Count=0 report. Skipping this causes iOS to
 // jump contacts toward (0, 0) on release.
-static void liftAll() {
+static bool liftAll() {
+  bool ok = true;
   if (activeDownCount > 0) {
     Contact lifted[MAX_CONTACTS];
     for (int i = 0; i < activeDownCount; i++) {
       lifted[i] = activeDown[i];
       lifted[i].tip = false;
     }
-    sendRawContacts(lifted, activeDownCount);
+    ok = sendRawContacts(lifted, activeDownCount) && ok;
     delay(12);
     activeDownCount = 0;
   }
-  sendRawContacts(nullptr, 0);
+  return sendRawContacts(nullptr, 0) && ok;
 }
 
-static void tapConsumer(uint16_t usage) {
+static bool tapConsumer(uint16_t usage) {
   uint8_t down[2] = {(uint8_t)(usage & 0xFF), (uint8_t)(usage >> 8)};
   uint8_t up[2] = {0, 0};
-  bleNotify(inConsumer, down, 2);
-  delay(40);
-  bleNotify(inConsumer, up, 2);
+  bool ok = bleNotify(inConsumer, down, 2);
+  if (ok) delay(40);
+  bool rel = bleNotify(inConsumer, up, 2);
+  return ok && rel;
 }
 
 // ---------------- High-Level Multi-Touch Gestures ----------------
 
-static void gestureTap(int x, int y, int holdMs = 45) {
+static bool gestureTap(int x, int y, int holdMs = 45) {
   Contact c = {0, clampCoord(x), clampCoord(y), true};
-  sendTouchFrame(&c, 1);
-  delay(holdMs);
-  liftAll();
+  bool ok = sendTouchFrame(&c, 1);
+  if (ok) delay(holdMs);
+  bool lifted = liftAll();
+  return ok && lifted;
 }
 
-static void gestureSwipe(int x1, int y1, int x2, int y2, int ms = 260, int steps = 20) {
+static bool gestureSwipe(int x1, int y1, int x2, int y2, int ms = 260, int steps = 20) {
   if (steps < 2) steps = 2;
   int dt = max(8, ms / steps);
+  bool ok = true;
   for (int i = 0; i <= steps; i++) {
     float t = (float)i / (float)steps;
     Contact c = {0, clampCoord(lroundf(x1 + (x2 - x1) * t)), clampCoord(lroundf(y1 + (y2 - y1) * t)), true};
-    sendTouchFrame(&c, 1);
+    if (!sendTouchFrame(&c, 1)) {
+      ok = false;
+      break;
+    }
     delay(dt);
   }
-  liftAll();
+  bool lifted = liftAll();
+  return ok && lifted;
 }
 
-static void gesturePinch(int cx, int cy, int r1, int r2, int ms = 360, int steps = 24) {
+static bool gesturePinch(int cx, int cy, int r1, int r2, int ms = 360, int steps = 24) {
   if (steps < 2) steps = 2;
   int dt = max(8, ms / steps);
+  bool ok = true;
   for (int i = 0; i <= steps; i++) {
     float t = (float)i / (float)steps;
     float r = r1 + (r2 - r1) * t;
@@ -250,15 +258,20 @@ static void gesturePinch(int cx, int cy, int r1, int r2, int ms = 360, int steps
       {0, clampCoord(lroundf(cx - r)), clampCoord(cy), true},
       {1, clampCoord(lroundf(cx + r)), clampCoord(cy), true},
     };
-    sendTouchFrame(c, 2);
+    if (!sendTouchFrame(c, 2)) {
+      ok = false;
+      break;
+    }
     delay(dt);
   }
-  liftAll();
+  bool lifted = liftAll();
+  return ok && lifted;
 }
 
-static void gestureRotate(int cx, int cy, int radius, float deg1, float deg2, int ms = 420, int steps = 26) {
+static bool gestureRotate(int cx, int cy, int radius, float deg1, float deg2, int ms = 420, int steps = 26) {
   if (steps < 2) steps = 2;
   int dt = max(8, ms / steps);
+  bool ok = true;
   for (int i = 0; i <= steps; i++) {
     float t = (float)i / (float)steps;
     float rad = (deg1 + (deg2 - deg1) * t) * (float)M_PI / 180.0f;
@@ -268,16 +281,21 @@ static void gestureRotate(int cx, int cy, int radius, float deg1, float deg2, in
       {0, clampCoord(lroundf(cx - dx)), clampCoord(lroundf(cy - dy)), true},
       {1, clampCoord(lroundf(cx + dx)), clampCoord(lroundf(cy + dy)), true},
     };
-    sendTouchFrame(c, 2);
+    if (!sendTouchFrame(c, 2)) {
+      ok = false;
+      break;
+    }
     delay(dt);
   }
-  liftAll();
+  bool lifted = liftAll();
+  return ok && lifted;
 }
 
-static void gestureTwoDrag(int x1, int y1, int x2, int y2, int sep = 1400, int ms = 380, int steps = 24) {
+static bool gestureTwoDrag(int x1, int y1, int x2, int y2, int sep = 1400, int ms = 380, int steps = 24) {
   if (steps < 2) steps = 2;
   int dt = max(8, ms / steps);
   int half = sep / 2;
+  bool ok = true;
   for (int i = 0; i <= steps; i++) {
     float t = (float)i / (float)steps;
     float cx = x1 + (x2 - x1) * t;
@@ -286,15 +304,20 @@ static void gestureTwoDrag(int x1, int y1, int x2, int y2, int sep = 1400, int m
       {0, clampCoord(lroundf(cx - half)), clampCoord(lroundf(cy)), true},
       {1, clampCoord(lroundf(cx + half)), clampCoord(lroundf(cy)), true},
     };
-    sendTouchFrame(c, 2);
+    if (!sendTouchFrame(c, 2)) {
+      ok = false;
+      break;
+    }
     delay(dt);
   }
-  liftAll();
+  bool lifted = liftAll();
+  return ok && lifted;
 }
 
-static void gestureStarburst(int cx, int cy, int r1, int r2, int ms = 420, int steps = 25) {
+static bool gestureStarburst(int cx, int cy, int r1, int r2, int ms = 420, int steps = 25) {
   if (steps < 2) steps = 2;
   int dt = max(8, ms / steps);
+  bool ok = true;
   for (int i = 0; i <= steps; i++) {
     float t = (float)i / (float)steps;
     float r = r1 + (r2 - r1) * t;
@@ -303,15 +326,20 @@ static void gestureStarburst(int cx, int cy, int r1, int r2, int ms = 420, int s
       float a = (float)f * (2.0f * (float)M_PI / (float)MAX_CONTACTS) - (float)M_PI / 2.0f;
       c[f] = {(uint8_t)f, clampCoord(lroundf(cx + cosf(a) * r)), clampCoord(lroundf(cy + sinf(a) * r)), true};
     }
-    sendTouchFrame(c, MAX_CONTACTS);
+    if (!sendTouchFrame(c, MAX_CONTACTS)) {
+      ok = false;
+      break;
+    }
     delay(dt);
   }
-  liftAll();
+  bool lifted = liftAll();
+  return ok && lifted;
 }
 
-static void gestureSwirl(int cx, int cy, int radius, float degSpan, int ms = 500, int steps = 30) {
+static bool gestureSwirl(int cx, int cy, int radius, float degSpan, int ms = 500, int steps = 30) {
   if (steps < 2) steps = 2;
   int dt = max(8, ms / steps);
+  bool ok = true;
   for (int i = 0; i <= steps; i++) {
     float t = (float)i / (float)steps;
     float base = degSpan * t * (float)M_PI / 180.0f;
@@ -320,10 +348,14 @@ static void gestureSwirl(int cx, int cy, int radius, float degSpan, int ms = 500
       float a = base + (float)f * (2.0f * (float)M_PI / (float)MAX_CONTACTS);
       c[f] = {(uint8_t)f, clampCoord(lroundf(cx + cosf(a) * radius)), clampCoord(lroundf(cy + sinf(a) * radius)), true};
     }
-    sendTouchFrame(c, MAX_CONTACTS);
+    if (!sendTouchFrame(c, MAX_CONTACTS)) {
+      ok = false;
+      break;
+    }
     delay(dt);
   }
-  liftAll();
+  bool lifted = liftAll();
+  return ok && lifted;
 }
 
 // ---------------- BLE Setup ----------------
@@ -428,7 +460,9 @@ void setup() {
   setupBle();
 }
 
+static constexpr size_t SERIAL_LINE_LIMIT = 160;
 static String lineBuf;
+static bool lineInvalid = false;
 
 static void handleLine(String cmd) {
   cmd.trim();
@@ -446,6 +480,8 @@ static void handleLine(String cmd) {
     if (sscanf(cmd.c_str(), "orient %d", &o) == 1 && o >= 0 && o <= 3) {
       currentOrient = (Orientation)o;
       Serial.printf("[OK] orient=%d\n", o);
+    } else {
+      Serial.println("[ERR] bad orient");
     }
     return;
   }
@@ -454,54 +490,60 @@ static void handleLine(String cmd) {
     return;
   }
   if (cmd == "home") {
-    tapConsumer(0x0040);
-    Serial.println("[OK] home (Consumer 0x0040)");
+    Serial.println(tapConsumer(0x0040) ? "[OK] home (Consumer 0x0040)" : "[ERR] notify failed");
   } else if (cmd == "lift") {
-    liftAll();
-    Serial.println("[OK] lifted");
+    Serial.println(liftAll() ? "[OK] lifted" : "[ERR] notify failed");
   } else if (cmd.startsWith("tap ")) {
     int x = 5000, y = 5000, ms = 45;
     if (sscanf(cmd.c_str(), "tap %d %d %d", &x, &y, &ms) >= 2) {
-      gestureTap(x, y, ms);
-      Serial.printf("[OK] tap (%d,%d)\n", x, y);
+      if (gestureTap(x, y, ms)) Serial.printf("[OK] tap (%d,%d)\n", x, y);
+      else Serial.println("[ERR] notify failed");
+    } else {
+      Serial.println("[ERR] bad tap");
     }
   } else if (cmd.startsWith("swipe ")) {
     int x1 = 0, y1 = 0, x2 = 0, y2 = 0, ms = 260, n = 20;
     if (sscanf(cmd.c_str(), "swipe %d %d %d %d %d %d", &x1, &y1, &x2, &y2, &ms, &n) >= 4) {
-      gestureSwipe(x1, y1, x2, y2, ms, n);
-      Serial.println("[OK] swipe");
+      Serial.println(gestureSwipe(x1, y1, x2, y2, ms, n) ? "[OK] swipe" : "[ERR] notify failed");
+    } else {
+      Serial.println("[ERR] bad swipe");
     }
   } else if (cmd.startsWith("pinch ")) {
     int cx = 5000, cy = 5000, r1 = 900, r2 = 2800, ms = 360, n = 24;
     if (sscanf(cmd.c_str(), "pinch %d %d %d %d %d %d", &cx, &cy, &r1, &r2, &ms, &n) >= 4) {
-      gesturePinch(cx, cy, r1, r2, ms, n);
-      Serial.println("[OK] pinch");
+      Serial.println(gesturePinch(cx, cy, r1, r2, ms, n) ? "[OK] pinch" : "[ERR] notify failed");
+    } else {
+      Serial.println("[ERR] bad pinch");
     }
   } else if (cmd.startsWith("rotate ")) {
     int cx = 5000, cy = 5000, r = 2000, ms = 420;
     float d1 = 0, d2 = 90;
     if (sscanf(cmd.c_str(), "rotate %d %d %d %f %f %d", &cx, &cy, &r, &d1, &d2, &ms) >= 5) {
-      gestureRotate(cx, cy, r, d1, d2, ms);
-      Serial.println("[OK] rotate");
+      Serial.println(gestureRotate(cx, cy, r, d1, d2, ms) ? "[OK] rotate" : "[ERR] notify failed");
+    } else {
+      Serial.println("[ERR] bad rotate");
     }
   } else if (cmd.startsWith("twodrag ")) {
     int x1 = 5000, y1 = 6000, x2 = 5000, y2 = 3500, sep = 1400, ms = 380;
     if (sscanf(cmd.c_str(), "twodrag %d %d %d %d %d %d", &x1, &y1, &x2, &y2, &sep, &ms) >= 4) {
-      gestureTwoDrag(x1, y1, x2, y2, sep, ms);
-      Serial.println("[OK] twodrag");
+      Serial.println(gestureTwoDrag(x1, y1, x2, y2, sep, ms) ? "[OK] twodrag" : "[ERR] notify failed");
+    } else {
+      Serial.println("[ERR] bad twodrag");
     }
   } else if (cmd.startsWith("starburst ")) {
     int cx = 5000, cy = 5000, r1 = 600, r2 = 3000, ms = 420;
     if (sscanf(cmd.c_str(), "starburst %d %d %d %d %d", &cx, &cy, &r1, &r2, &ms) >= 4) {
-      gestureStarburst(cx, cy, r1, r2, ms);
-      Serial.println("[OK] starburst");
+      Serial.println(gestureStarburst(cx, cy, r1, r2, ms) ? "[OK] starburst" : "[ERR] notify failed");
+    } else {
+      Serial.println("[ERR] bad starburst");
     }
   } else if (cmd.startsWith("swirl ")) {
     int cx = 5000, cy = 5000, r = 2400, ms = 500;
     float deg = 120;
     if (sscanf(cmd.c_str(), "swirl %d %d %d %f %d", &cx, &cy, &r, &deg, &ms) >= 4) {
-      gestureSwirl(cx, cy, r, deg, ms);
-      Serial.println("[OK] swirl");
+      Serial.println(gestureSwirl(cx, cy, r, deg, ms) ? "[OK] swirl" : "[ERR] notify failed");
+    } else {
+      Serial.println("[ERR] bad swirl");
     }
   } else {
     Serial.printf("Unknown: %s\n", cmd.c_str());
@@ -512,12 +554,15 @@ void loop() {
   while (Serial.available()) {
     char c = (char)Serial.read();
     if (c == '\n' || c == '\r') {
-      if (lineBuf.length()) {
+      if (lineInvalid) {
+        Serial.println("[ERR] invalid or oversized serial command");
+      } else if (lineBuf.length()) {
         handleLine(lineBuf);
-        lineBuf = "";
       }
-    } else if (lineBuf.length() < 160) {
-      lineBuf += c;
+      lineBuf = "";
+      lineInvalid = false;
+    } else if (c == '\0' || lineBuf.length() >= SERIAL_LINE_LIMIT || !lineBuf.concat(c)) {
+      lineInvalid = true;
     }
   }
   delay(5);
